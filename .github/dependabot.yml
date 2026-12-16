@@ -1,7 +1,24 @@
+# Dependabot configuration
+#
+# Security updates: enabled in repository settings (Dependabot alerts +
+# security updates). They are raised as soon as an advisory is published,
+# grouped into one PR per ecosystem, and are NOT delayed by `cooldown`.
+#
+# Version updates: weekly, grouped so routine minor/patch bumps arrive as a
+# single PR per ecosystem; major bumps get their own PRs because they can
+# break the build. A cooldown holds back brand-new releases for a few days,
+# which limits exposure to compromised or quickly-yanked publishes.
+#
+# Reviewers come from .github/CODEOWNERS (the `reviewers` option is retired).
+#
+# Commit messages follow Conventional Commits so semantic-release handles
+# them: production dependency bumps are `fix(deps)` (patch release, since
+# they change what is deployed), dev tooling is `chore(deps-dev)` (no
+# release), and GitHub Actions bumps are `ci(deps)`.
+
 version: 2
 
 updates:
-  # npm dependencies
   - package-ecosystem: 'npm'
     directory: '/'
     schedule:
@@ -10,42 +27,38 @@ updates:
       time: '09:00'
       timezone: 'UTC'
     open-pull-requests-limit: 10
-    reviewers:
-      - 'zachatkinson'
+    versioning-strategy: 'increase'
+    labels:
+      - 'dependencies'
     assignees:
       - 'zachatkinson'
     commit-message:
-      prefix: 'deps'
+      prefix: 'fix'
+      prefix-development: 'chore'
       include: 'scope'
-    versioning-strategy: 'increase'
-
-    # Security updates
-    allow:
-      - dependency-type: 'all'
-
-    # Group dependency updates
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+      semver-minor-days: 7
+      semver-patch-days: 3
     groups:
-      typescript:
-        patterns:
-          - '@typescript-eslint/*'
-          - 'typescript'
-          - '@types/*'
-      testing:
-        patterns:
-          - 'vitest'
-          - '@vitest/*'
-          - 'c8'
-      linting:
-        patterns:
-          - 'eslint*'
-          - 'prettier'
-      security:
+      npm-security:
+        applies-to: security-updates
         patterns:
           - '*'
+      npm-production-minor-patch:
+        applies-to: version-updates
+        dependency-type: 'production'
         update-types:
-          - 'security'
+          - 'minor'
+          - 'patch'
+      npm-development-minor-patch:
+        applies-to: version-updates
+        dependency-type: 'development'
+        update-types:
+          - 'minor'
+          - 'patch'
 
-  # GitHub Actions
   - package-ecosystem: 'github-actions'
     directory: '/'
     schedule:
@@ -54,10 +67,22 @@ updates:
       time: '09:00'
       timezone: 'UTC'
     open-pull-requests-limit: 5
-    reviewers:
-      - 'zachatkinson'
+    labels:
+      - 'dependencies'
+      - 'github-actions'
     assignees:
       - 'zachatkinson'
     commit-message:
       prefix: 'ci'
       include: 'scope'
+    cooldown:
+      default-days: 7
+    groups:
+      actions-security:
+        applies-to: security-updates
+        patterns:
+          - '*'
+      actions-all:
+        applies-to: version-updates
+        patterns:
+          - '*'
