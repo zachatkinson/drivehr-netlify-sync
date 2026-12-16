@@ -462,7 +462,8 @@ export async function initializeTelemetry(config: TelemetryConfig): Promise<void
   } catch (error) {
     logger.error('Failed to initialize OpenTelemetry SDK', { error });
     throw new Error(
-      `Telemetry initialization failed: ${error instanceof Error ? error.message : 'Unknown error'}`
+      `Telemetry initialization failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
+      { cause: error }
     );
   }
 }
