@@ -1,3 +1,11 @@
+## [1.11.1](https://github.com/zachatkinson/drivehr-netlify-sync/compare/v1.11.0...v1.11.1) (2026-12-16)
+
+### Bug Fixes
+
+- **health:** stop /api/health from loading the HTML sanitizer
+  ([f13d410](https://github.com/zachatkinson/drivehr-netlify-sync/commit/f13d4108c2ce8795c026001f3d06ba2545f06f5c)),
+  closes [#24](https://github.com/zachatkinson/drivehr-netlify-sync/issues/24)
+
 # [1.11.0](https://github.com/zachatkinson/drivehr-netlify-sync/compare/v1.10.5...v1.11.0) (2026-12-16)
 
 ### Features
