@@ -155,15 +155,38 @@ graph TD
 
 ### Environment Variables
 
-| Variable             | Description                               | Required | Default |
-| -------------------- | ----------------------------------------- | -------- | ------- |
-| `DRIVEHR_COMPANY_ID` | DriveHR company identifier                | ✅       | -       |
-| `WP_API_URL`         | WordPress webhook endpoint                | ✅       | -       |
-| `WEBHOOK_SECRET`     | HMAC signature secret                     | ✅       | -       |
-| `GITHUB_TOKEN`       | GitHub API token for automation           | ✅       | -       |
-| `GITHUB_REPOSITORY`  | Repository for workflow triggers          | ✅       | -       |
-| `LOG_LEVEL`          | Logging verbosity (debug/info/warn/error) | ❌       | `info`  |
-| `ENABLE_TELEMETRY`   | OpenTelemetry tracing                     | ❌       | `true`  |
+| Variable             | Description                               | Required | Default                                  |
+| -------------------- | ----------------------------------------- | -------- | ---------------------------------------- |
+| `DRIVEHR_COMPANY_ID` | DriveHR company identifier                | ✅       | -                                        |
+| `WP_API_URL`         | WordPress webhook endpoint                | ✅       | -                                        |
+| `WEBHOOK_SECRET`     | HMAC signature secret                     | ✅       | -                                        |
+| `GITHUB_TOKEN`       | GitHub API token for automation           | ✅       | -                                        |
+| `GITHUB_REPOSITORY`  | Repository for workflow triggers          | ✅       | -                                        |
+| `LOG_LEVEL`          | Logging verbosity (debug/info/warn/error) | ❌       | `info`                                   |
+| `ENABLE_TELEMETRY`   | OpenTelemetry tracing                     | ❌       | `true`                                   |
+| `FEED_OUTPUT_DIR`    | Where the scraper writes the signed feed  | ❌       | `./feed`                                 |
+| `FEED_URL`           | Feed URL checked by `/api/health`         | ❌       | `job-data` branch of `GITHUB_REPOSITORY` |
+
+### Job Delivery: Signed Feed (Pull Mode)
+
+WordPress **pulls** jobs instead of relying on an inbound webhook. The host's
+bot protection (Imunify360) intermittently challenges inbound POSTs from GitHub
+Actions runners; outbound fetches from WordPress are never challenged.
+
+1. The scrape job builds `jobs.json` and signs its exact bytes into
+   `jobs.json.sig` (`sha256=<hex HMAC-SHA256>`, keyed with `WEBHOOK_SECRET`). It
+   holds the secret but only has read access to the repository.
+2. A separate publish job, with write access but no secrets, force-pushes the
+   two files as a single commit to the `job-data` branch.
+3. The WordPress plugin (`DriveHR_Feed_Sync`, 2.2.0+) fetches the feed on a
+   schedule, verifies the signature with `hash_equals`, rejects feeds older than
+   7 days, and applies it. The site runs a real cron every 15 minutes, so the
+   hourly pull fires on time.
+4. `/api/health` verifies the published feed the same way (`feed_freshness`).
+
+During the rollout the scraper also still calls the legacy webhook below. A
+webhook failure is reported as a workflow warning, not a failed run, because the
+feed is the primary path.
 
 ### WordPress Integration
 

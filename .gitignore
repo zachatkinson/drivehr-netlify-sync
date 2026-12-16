@@ -140,3 +140,6 @@ wordpress-connection/
 # Reference/Research directories
 # Third-party codebases used for research and reference only
 kadence-blocks/
+
+# Signed job feed written by scrape-and-sync (published by CI, never committed)
+feed/

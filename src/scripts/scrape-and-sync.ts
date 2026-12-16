@@ -50,7 +50,12 @@ import { fileURLToPath } from 'url';
 import { PlaywrightScraper, type PlaywrightScraperConfig } from '../services/playwright-scraper.js';
 import { getLogger } from '../lib/logger.js';
 import { SecurityUtils } from '../lib/utils.js';
-import { sanitizeJobDescription } from '../lib/html-sanitizer.js';
+import {
+  buildJobSyncPayload,
+  signFeed,
+  writeSignedFeed,
+  type JobSyncPayload,
+} from '../services/job-feed.js';
 import { getEnvironmentConfig, getEnvVar } from '../lib/env.js';
 import type { DriveHrApiConfig } from '../types/api.js';
 import type { NormalizedJob } from '../types/job.js';
@@ -82,6 +87,8 @@ interface ScrapeAndSyncConfig {
     forceSync: boolean;
     environment: string;
     logLevel: string;
+    /** Directory the signed feed (jobs.json + jobs.json.sig) is written to */
+    feedOutputDir: string;
   };
 }
 
@@ -113,13 +120,19 @@ interface WebhookResult {
 interface ScrapeAndSyncResult {
   success: boolean;
   jobsScraped: number;
+  /** Jobs written to the signed feed that WordPress pulls */
+  jobsPublished: number;
+  /** Jobs WordPress confirmed via the legacy push webhook (0 if it failed) */
   jobsSynced: number;
+  /** Whether the legacy push webhook was delivered */
+  webhookDelivered: boolean;
   scrapingTime: number;
   syncTime: number;
   totalTime: number;
   error?: string;
   artifacts: {
     jobsFile?: string;
+    feedFile?: string;
     logFile?: string;
     screenshotFile?: string;
   };
@@ -148,44 +161,28 @@ class WordPressWebhookClient {
    * authentication. Handles payload serialization, signature generation,
    * and comprehensive error handling for production reliability.
    *
-   * @param jobs - Normalized job data to send to WordPress
-   * @param source - Source identifier for tracking and analytics
+   * @param payload - Shared sync payload (built by buildJobSyncPayload)
    * @returns Promise resolving to webhook result with success status
    * @throws {Error} When webhook request fails or receives non-2xx response
    * @example
    * ```typescript
    * const client = new WordPressWebhookClient(apiUrl, secret);
-   * const result = await client.sendJobs(jobs, 'github-actions');
+   * const result = await client.sendPayload(buildJobSyncPayload(jobs, 'github-actions'));
    * if (result.success) {
    *   console.log(`Synced ${result.jobsProcessed} jobs successfully`);
    * }
    * ```
    * @since 1.0.0
    */
-  async sendJobs(jobs: NormalizedJob[], source: string = 'github-actions'): Promise<WebhookResult> {
+  async sendPayload(payload: JobSyncPayload): Promise<WebhookResult> {
     const logger = getLogger();
     const webhookUrl = this.apiUrl;
-
-    // Descriptions are third-party HTML; reduce them to safe formatting
-    // before they are signed so the signature never vouches for markup this
-    // pipeline has not vetted. WordPress applies wp_kses_post() again.
-    const safeJobs = jobs.map(job => ({
-      ...job,
-      description: sanitizeJobDescription(job.description),
-    }));
-
-    const payload = {
-      source,
-      jobs: safeJobs,
-      timestamp: new Date().toISOString(),
-      total_count: safeJobs.length,
-    };
 
     const payloadJson = JSON.stringify(payload);
     const requestTimestamp = Math.floor(Date.now() / 1000).toString();
     const { legacy, v2 } = this.generateSignatures(payloadJson, requestTimestamp);
 
-    logger.info(`Sending ${safeJobs.length} jobs to WordPress webhook`);
+    logger.info(`Sending ${payload.total_count} jobs to WordPress webhook`);
 
     try {
       const response = await globalThis.fetch(webhookUrl, {
@@ -210,7 +207,7 @@ class WordPressWebhookClient {
       return {
         success: true,
         message: result.message ?? 'Jobs synced successfully',
-        jobsProcessed: result.jobs_processed ?? jobs.length,
+        jobsProcessed: result.jobs_processed ?? payload.total_count,
       };
     } catch (error) {
       logger.error(
@@ -315,6 +312,7 @@ async function loadConfiguration(): Promise<ScrapeAndSyncConfig> {
       forceSync: getEnvVar('FORCE_SYNC') === 'true',
       environment: env.environment || 'production',
       logLevel: env.logLevel || 'info',
+      feedOutputDir: getEnvVar('FEED_OUTPUT_DIR', './feed'),
     },
   };
 }
@@ -440,6 +438,85 @@ function assertNonEmptyScrape(totalCount: number): void {
 }
 
 /**
+ * Emit a GitHub Actions warning annotation
+ *
+ * Shows a yellow warning on the workflow run summary without failing it.
+ * Outside GitHub Actions this is a no-op (the logger already recorded it).
+ * Values are escaped per the workflow-command spec and truncated so an
+ * HTML error page from the host cannot flood the summary.
+ *
+ * @param title - Short annotation title
+ * @param message - Annotation body
+ * @example
+ * ```typescript
+ * reportWorkflowWarning('WordPress webhook', 'HTTP 403');
+ * ```
+ * @since 1.10.5
+ */
+function reportWorkflowWarning(title: string, message: string): void {
+  if (getEnvVar('GITHUB_ACTIONS', 'false') !== 'true') return;
+  const escape = (value: string): string =>
+    value.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  const body = message.length > 300 ? `${message.slice(0, 300)}…` : message;
+  process.stdout.write(`::warning title=${escape(title).replace(/[:,]/g, ' ')}::${escape(body)}\n`);
+}
+
+/**
+ * Deliver the payload over the legacy push webhook as a fallback
+ *
+ * During the pull-mode rollout WordPress receives jobs both ways. A webhook
+ * failure is logged and annotated as a warning but does not fail the run,
+ * because the signed feed is the primary path.
+ *
+ * @param config - Script configuration (WordPress URL and secret)
+ * @param payload - Payload already published in the feed
+ * @returns Webhook outcome and how long delivery took
+ * @example
+ * ```typescript
+ * const { syncResult } = await deliverLegacyWebhook(config, payload);
+ * ```
+ * @since 1.10.5
+ */
+async function deliverLegacyWebhook(
+  config: ScrapeAndSyncConfig,
+  payload: JobSyncPayload
+): Promise<{ syncResult: WebhookResult; syncTime: number }> {
+  const logger = getLogger();
+
+  if (payload.total_count === 0 && !config.script.forceSync) {
+    logger.info('No jobs to push via webhook and force sync not enabled');
+    return {
+      syncResult: { success: true, message: 'No jobs to sync', jobsProcessed: 0 },
+      syncTime: 0,
+    };
+  }
+
+  const startTime = Date.now();
+  const client = new WordPressWebhookClient(
+    config.wordpress.apiUrl,
+    config.wordpress.webhookSecret
+  );
+  const syncResult = await client.sendPayload(payload);
+  const syncTime = Date.now() - startTime;
+
+  if (syncResult.success) {
+    logger.info(
+      `Successfully synced ${syncResult.jobsProcessed} jobs to WordPress in ${syncTime}ms`
+    );
+  } else {
+    const reason = syncResult.error ?? 'Unknown error';
+    logger.warn(
+      `WordPress webhook not delivered (feed is primary, WordPress will pull it): ${reason}`
+    );
+    reportWorkflowWarning(
+      'WordPress webhook not delivered',
+      `The signed feed was published; WordPress will pull it on its next scheduled sync. ${reason}`
+    );
+  }
+  return { syncResult, syncTime };
+}
+
+/**
  * Main scrape and sync execution function
  *
  * Orchestrates the complete workflow from configuration loading through
@@ -494,35 +571,18 @@ async function executeScrapeAndSync(): Promise<ScrapeAndSyncResult> {
     // Save jobs artifact
     const jobsFile = await saveJobsArtifact(scrapeResult.jobs, runId);
 
-    // Send to WordPress if we have jobs or force sync is enabled
-    let syncResult: WebhookResult;
-    let syncTime = 0;
+    // Primary delivery: the signed feed. The workflow's publish job pushes
+    // it to the job-data branch, and WordPress pulls and verifies it.
+    const payload = buildJobSyncPayload(scrapeResult.jobs, 'github-actions');
+    const feed = signFeed(payload, config.wordpress.webhookSecret);
+    const { feedPath } = await writeSignedFeed(feed, config.script.feedOutputDir);
+    logger.info(`Wrote signed feed with ${payload.total_count} jobs to ${feedPath}`);
 
-    if (scrapeResult.jobs.length > 0 || config.script.forceSync) {
-      const syncStartTime = Date.now();
-      const webhookClient = new WordPressWebhookClient(
-        config.wordpress.apiUrl,
-        config.wordpress.webhookSecret
-      );
-
-      syncResult = await webhookClient.sendJobs(scrapeResult.jobs, 'github-actions');
-      syncTime = Date.now() - syncStartTime;
-
-      if (!syncResult.success) {
-        throw new Error(`WordPress sync failed: ${syncResult.error}`);
-      }
-
-      logger.info(
-        `Successfully synced ${syncResult.jobsProcessed} jobs to WordPress in ${syncTime}ms`
-      );
-    } else {
-      logger.info('No jobs to sync and force sync not enabled');
-      syncResult = {
-        success: true,
-        message: 'No jobs to sync',
-        jobsProcessed: 0,
-      };
-    }
+    // Legacy push webhook, kept as a fallback while pull mode rolls out. Its
+    // failure is a warning, not a run failure: the feed above is primary,
+    // and the webhook is the path the host's bot protection intermittently
+    // blocks.
+    const { syncResult, syncTime } = await deliverLegacyWebhook(config, payload);
 
     // Cleanup
     await scraper.dispose();
@@ -531,12 +591,15 @@ async function executeScrapeAndSync(): Promise<ScrapeAndSyncResult> {
     const result: ScrapeAndSyncResult = {
       success: true,
       jobsScraped: scrapeResult.totalCount,
+      jobsPublished: payload.total_count,
       jobsSynced: syncResult.jobsProcessed,
+      webhookDelivered: syncResult.success,
       scrapingTime,
       syncTime,
       totalTime,
       artifacts: {
         jobsFile,
+        feedFile: feedPath,
         screenshotFile: scrapeResult.screenshotPath,
       },
     };
@@ -556,7 +619,9 @@ async function executeScrapeAndSync(): Promise<ScrapeAndSyncResult> {
     const result: ScrapeAndSyncResult = {
       success: false,
       jobsScraped: 0,
+      jobsPublished: 0,
       jobsSynced: 0,
+      webhookDelivered: false,
       scrapingTime: 0,
       syncTime: 0,
       totalTime,
@@ -607,13 +672,17 @@ async function main(): Promise<void> {
     if (result.success) {
       logger.info('Scrape and sync completed successfully');
       logger.info(`Jobs scraped: ${result.jobsScraped}`);
-      logger.info(`Jobs synced: ${result.jobsSynced}`);
+      logger.info(`Jobs published to feed: ${result.jobsPublished}`);
+      logger.info(`Jobs synced via webhook: ${result.jobsSynced}`);
       logger.info(`Total time: ${result.totalTime}ms`);
 
       // GitHub Actions output
       process.stdout.write('✅ Scrape and sync completed successfully\n');
       process.stdout.write(`📊 Jobs scraped: ${result.jobsScraped}\n`);
-      process.stdout.write(`🔄 Jobs synced: ${result.jobsSynced}\n`);
+      process.stdout.write(`📰 Jobs published to signed feed: ${result.jobsPublished}\n`);
+      process.stdout.write(
+        `🔄 Jobs synced via webhook: ${result.webhookDelivered ? result.jobsSynced : 'not delivered (warning)'}\n`
+      );
       process.stdout.write(`⏱️  Total time: ${result.totalTime}ms\n`);
       process.exit(0);
     } else {

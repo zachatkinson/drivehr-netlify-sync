@@ -87,6 +87,26 @@ class ScrapeAndSyncTestUtils {
    *
    * @since 1.0.0
    */
+  /**
+   * Stand-in for the auto-mocked getEnvVar that honours default values.
+   *
+   * The env module is mocked wholesale, which would otherwise return
+   * undefined even when the caller passes a default (e.g. FEED_OUTPUT_DIR).
+   *
+   * @param values - Variables to report as set
+   * @returns Implementation compatible with getEnvVar's overloads
+   * @example
+   * ```typescript
+   * vi.mocked(getEnvVar).mockImplementation(ScrapeAndSyncTestUtils.envVarStub({ FORCE_SYNC: 'true' }));
+   * ```
+   * @since 1.10.5
+   */
+  static envVarStub(values: Record<string, string> = {}): typeof getEnvVar {
+    const stub = (key: string, fallback?: string | boolean): string | undefined =>
+      values[key] ?? (typeof fallback === 'string' ? fallback : undefined);
+    return stub as typeof getEnvVar;
+  }
+
   static mockLogger = {
     info: vi.fn(),
     error: vi.fn(),
@@ -384,6 +404,7 @@ class ScrapeAndSyncTestUtils {
 describe('Scrape and Sync Script', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(getEnvVar).mockImplementation(ScrapeAndSyncTestUtils.envVarStub());
   });
 
   afterEach(() => {
@@ -493,8 +514,8 @@ describe('Scrape and Sync Script', () => {
 
     it('should complete successfully when zero jobs are scraped but ALLOW_EMPTY_SCRAPE is enabled', async () => {
       ScrapeAndSyncTestUtils.setupEmptyScrapeMocks();
-      vi.mocked(getEnvVar).mockImplementation((name: string) =>
-        name === 'ALLOW_EMPTY_SCRAPE' ? 'true' : undefined
+      vi.mocked(getEnvVar).mockImplementation(
+        ScrapeAndSyncTestUtils.envVarStub({ ALLOW_EMPTY_SCRAPE: 'true' })
       );
 
       const result = await executeScrapeAndSync();
@@ -747,7 +768,7 @@ describe('Scrape and Sync Script', () => {
     });
   });
 
-  describe('WordPress webhook network errors', () => {
+  describe('WordPress webhook delivery failures (feed is primary)', () => {
     it('should handle WordPress webhook timeout/network errors gracefully', async () => {
       ScrapeAndSyncTestUtils.setupSuccessfulMocks();
 
@@ -758,11 +779,15 @@ describe('Scrape and Sync Script', () => {
 
       const result = await executeScrapeAndSync();
 
-      // When webhook fails, the entire operation fails and result counters are reset in catch block
-      expect(result.success).toBe(false);
-      expect(result.error).toContain('WordPress sync failed');
-      expect(result.jobsScraped).toBe(0); // Error state resets counters
-      expect(result.jobsSynced).toBe(0); // Sync failed
+      // The signed feed is the primary path, so a failed webhook is a
+      // warning: the run succeeds, the feed is published, the webhook is not.
+      expect(result.success).toBe(true);
+      expect(result.jobsPublished).toBe(result.jobsScraped);
+      expect(result.webhookDelivered).toBe(false);
+      expect(result.jobsSynced).toBe(0);
+      expect(ScrapeAndSyncTestUtils.mockLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('WordPress webhook not delivered')
+      );
     });
 
     it('should handle WordPress webhook server errors gracefully', async () => {
@@ -778,10 +803,20 @@ describe('Scrape and Sync Script', () => {
 
       const result = await executeScrapeAndSync();
 
-      expect(result.success).toBe(false);
-      expect(result.error).toContain('WordPress sync failed');
-      expect(result.jobsScraped).toBe(0); // Error state resets counters
-      expect(result.jobsSynced).toBe(0); // Sync failed
+      expect(result.success).toBe(true);
+      expect(result.webhookDelivered).toBe(false);
+      expect(result.jobsSynced).toBe(0);
+      expect(result.artifacts.feedFile).toBe('feed/jobs.json');
+    });
+
+    it('should write the signed feed before attempting the webhook', async () => {
+      ScrapeAndSyncTestUtils.setupSuccessfulMocks();
+      globalThis.fetch = vi.fn().mockRejectedValueOnce(new Error('blocked'));
+
+      await executeScrapeAndSync();
+
+      expect(writeFile).toHaveBeenCalledWith('feed/jobs.json', expect.any(String), 'utf8');
+      expect(writeFile).toHaveBeenCalledWith('feed/jobs.json.sig', expect.any(String), 'utf8');
     });
   });
 

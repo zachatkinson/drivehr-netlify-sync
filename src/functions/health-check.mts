@@ -85,6 +85,7 @@ function readEnvironment(): HealthCheckEnvironment {
     driveHrCompanyId: getEnvVar('DRIVEHR_COMPANY_ID'),
     githubRepository: getEnvVar('GITHUB_REPOSITORY'),
     githubToken: getEnvVar('GITHUB_TOKEN'),
+    feedUrl: getEnvVar('FEED_URL'),
   };
 }
 

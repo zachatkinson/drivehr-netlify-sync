@@ -28,6 +28,8 @@
  * @see {@link ../functions/health-check.mts} for the HTTP handler
  */
 
+import { FEED_FILE_NAME, SIGNATURE_SUFFIX, verifySignedFeed } from './job-feed.js';
+
 /**
  * Status of a single check or of the whole system.
  *
@@ -99,6 +101,8 @@ export interface HealthCheckEnvironment {
   readonly driveHrCompanyId: string | undefined;
   readonly githubRepository: string | undefined;
   readonly githubToken: string | undefined;
+  /** Override for the published feed URL; defaults to the repo's job-data branch */
+  readonly feedUrl?: string | undefined;
 }
 
 /**
@@ -146,6 +150,9 @@ export interface HealthCheckDependencies {
   readonly now: () => number;
   readonly getEnvironment: () => HealthCheckEnvironment;
 }
+
+/** Branch the scraper publishes the signed feed to */
+const FEED_BRANCH = 'job-data';
 
 /** Minimum length enforced for the HMAC webhook secret */
 const MIN_WEBHOOK_SECRET_LENGTH = 32;
@@ -259,6 +266,28 @@ async function fetchScraperRuns(
 }
 
 /**
+ * Grade an age against the freshness thresholds.
+ *
+ * Shared by the scraper-run and feed checks so both use one definition of
+ * "stale" (DRY).
+ *
+ * @param ageHours - Age in hours
+ * @param message - Error message to report when stale
+ * @param options - Warn and fail thresholds
+ * @returns A degraded/unhealthy grade, or undefined when fresh
+ * @since 1.10.5
+ */
+function gradeAge(
+  ageHours: number,
+  message: string,
+  options: Pick<HealthCheckOptions, 'syncWarnAfterHours' | 'syncFailAfterHours'>
+): Pick<CheckResult, 'status' | 'error'> | undefined {
+  if (ageHours > options.syncFailAfterHours) return { status: 'unhealthy', error: message };
+  if (ageHours > options.syncWarnAfterHours) return { status: 'degraded', error: message };
+  return undefined;
+}
+
+/**
  * Grade the scraper's recent runs (newest first) against the thresholds.
  *
  * Pure function: unhealthy when there is no success or the newest success is
@@ -299,12 +328,8 @@ export function gradeSyncFreshness(
     age_hours: ageHours,
     latest_conclusion: latestConclusion,
   };
-  const staleError = `Last successful sync was ${ageHours}h ago`;
-
-  if (ageHours > options.syncFailAfterHours)
-    return { status: 'unhealthy', error: staleError, details };
-  if (ageHours > options.syncWarnAfterHours)
-    return { status: 'degraded', error: staleError, details };
+  const stale = gradeAge(ageHours, `Last successful sync was ${ageHours}h ago`, options);
+  if (stale) return { ...stale, details };
   if (latestConclusion !== 'success' && latestConclusion !== null) {
     return {
       status: 'degraded',
@@ -366,6 +391,115 @@ export async function checkSyncFreshness(
     ...gradeSyncFreshness(lookup.runs, deps.now(), options),
     responseTime: deps.now() - start,
   };
+}
+
+/**
+ * Resolve the URL of the published feed.
+ *
+ * @param env - Configuration snapshot
+ * @returns Feed URL, or undefined when it cannot be derived
+ * @since 1.10.5
+ */
+function resolveFeedUrl(env: HealthCheckEnvironment): string | undefined {
+  if (env.feedUrl && URL.canParse(env.feedUrl)) return env.feedUrl;
+  if (!env.githubRepository || !/^[\w.-]+\/[\w.-]+$/.test(env.githubRepository)) return undefined;
+  return `https://raw.githubusercontent.com/${env.githubRepository}/${FEED_BRANCH}/${FEED_FILE_NAME}`;
+}
+
+/**
+ * Fetch a text resource without caches, with a timeout.
+ *
+ * @param url - URL to fetch (never echoed)
+ * @param deps - Injected fetch
+ * @param timeoutMs - Request timeout
+ * @returns Body text, or the HTTP status when not OK
+ * @since 1.10.5
+ */
+async function fetchText(
+  url: string,
+  deps: Pick<HealthCheckDependencies, 'fetch'>,
+  timeoutMs: number
+): Promise<{ ok: true; text: string } | { ok: false; status: number }> {
+  const response = await deps.fetch(url, {
+    method: 'GET',
+    headers: { 'User-Agent': USER_AGENT, 'Cache-Control': 'no-cache' },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    return { ok: false, status: response.status };
+  }
+  return { ok: true, text: await response.text() };
+}
+
+/**
+ * Check that the signed feed WordPress pulls is published, valid and fresh.
+ *
+ * Critical: in pull mode this file is how jobs reach the site. It is
+ * verified exactly as the plugin verifies it (HMAC over the exact bytes,
+ * then shape and timestamp), so a feed WordPress would reject is reported
+ * as unhealthy. A missing feed or an unreachable host is degraded:
+ * a monitoring gap, not proof of an outage.
+ *
+ * @param env - Configuration snapshot (repository, secret, optional URL)
+ * @param deps - Injected fetch and clock
+ * @param options - Thresholds and timeout
+ * @returns Check result named `feed_freshness`
+ * @example
+ * ```typescript
+ * const result = await checkFeedFreshness(env, deps, DEFAULT_HEALTH_CHECK_OPTIONS);
+ * ```
+ * @since 1.10.5
+ */
+export async function checkFeedFreshness(
+  env: HealthCheckEnvironment,
+  deps: Pick<HealthCheckDependencies, 'fetch' | 'now'>,
+  options: HealthCheckOptions
+): Promise<CheckResult> {
+  const start = deps.now();
+  const base = { name: 'feed_freshness', critical: true } as const;
+  const finish = (result: Pick<CheckResult, 'status' | 'error' | 'details'>): CheckResult => ({
+    ...base,
+    ...result,
+    responseTime: deps.now() - start,
+  });
+
+  const feedUrl = resolveFeedUrl(env);
+  if (!feedUrl || !env.webhookSecret) {
+    return finish({ status: 'degraded', error: 'Cannot verify feed: not configured' });
+  }
+
+  let feed: Awaited<ReturnType<typeof fetchText>>;
+  let signature: Awaited<ReturnType<typeof fetchText>>;
+  try {
+    [feed, signature] = await Promise.all([
+      fetchText(feedUrl, deps, options.probeTimeoutMs),
+      fetchText(`${feedUrl}${SIGNATURE_SUFFIX}`, deps, options.probeTimeoutMs),
+    ]);
+  } catch {
+    return finish({ status: 'degraded', error: 'Cannot verify feed: unreachable or timed out' });
+  }
+  if (!feed.ok || !signature.ok) {
+    const status = feed.ok ? (signature.ok ? 0 : signature.status) : feed.status;
+    return finish({ status: 'degraded', error: `Feed not available (HTTP ${status})` });
+  }
+
+  const verification = verifySignedFeed(feed.text, signature.text, env.webhookSecret);
+  if (!verification.valid) {
+    return finish({
+      status: 'unhealthy',
+      error: `Feed would be rejected by WordPress: ${verification.reason}`,
+    });
+  }
+
+  const ageHours = Math.round(((deps.now() - verification.timestampMs) / MS_PER_HOUR) * 10) / 10;
+  const details = {
+    published_at: new Date(verification.timestampMs).toISOString(),
+    age_hours: ageHours,
+    job_count: verification.payload.jobs.length,
+  };
+  const stale = gradeAge(ageHours, `Feed was last published ${ageHours}h ago`, options);
+  return finish(stale ? { ...stale, details } : { status: 'healthy', details });
 }
 
 /**
@@ -573,6 +707,7 @@ export class HealthCheckService {
     const services = await Promise.all([
       Promise.resolve(checkConfiguration(env, this.deps.now)),
       checkSyncFreshness(env, this.deps, this.options),
+      checkFeedFreshness(env, this.deps, this.options),
       checkWordPressEndpoint(env, this.deps, this.options),
       checkDriveHrCareersPage(env, this.deps, this.options),
     ]);
