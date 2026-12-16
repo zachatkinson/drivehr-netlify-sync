@@ -1,3 +1,10 @@
+# [1.11.0](https://github.com/zachatkinson/drivehr-netlify-sync/compare/v1.10.5...v1.11.0) (2026-12-16)
+
+### Features
+
+- **sync:** publish a signed job feed for WordPress to pull
+  ([cc6fa23](https://github.com/zachatkinson/drivehr-netlify-sync/commit/cc6fa23f81fe67172dedaf774881b496beac4774))
+
 ## [1.10.5](https://github.com/zachatkinson/drivehr-netlify-sync/compare/v1.10.4...v1.10.5) (2026-12-16)
 
 ### Bug Fixes
