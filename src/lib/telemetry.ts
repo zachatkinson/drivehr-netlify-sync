@@ -443,7 +443,7 @@ export async function initializeTelemetry(config: TelemetryConfig): Promise<void
       ],
 
       traceExporter,
-      metricReader: metricsReader,
+      metricReaders: metricsReader ? [metricsReader] : [],
     });
 
     await sdk.start();

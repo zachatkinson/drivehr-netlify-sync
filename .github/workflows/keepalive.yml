@@ -1,0 +1,77 @@
+name: Workflow Keepalive
+
+# GitHub disables scheduled workflows in public repositories after 60 days
+# without repository activity. That silently stopped the DriveHR Job Scraper
+# (and therefore job syncing to the live WordPress site) on 2026-11-27.
+#
+# This workflow keeps the schedules alive with two layers:
+#   1. Every run re-enables each workflow through the REST API, which also
+#      recovers any workflow that was already disabled.
+#   2. When the default branch has had no commits for KEEPALIVE_DAYS, it adds
+#      an empty "[skip ci]" commit through the Git Data API. A commit is the
+#      activity signal GitHub documents, so this does not depend on (1)
+#      resetting the inactivity timer.
+#
+# No checkout and no third-party actions: only the preinstalled gh CLI, with
+# a job token scoped to exactly what the two steps need.
+
+on:
+  schedule:
+    # Weekly, Monday 03:17 UTC (off the hour to avoid scheduler congestion)
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: workflow-keepalive
+  cancel-in-progress: false
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # enable workflows
+      contents: write # create the keepalive commit
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      BRANCH: ${{ github.event.repository.default_branch }}
+      KEEPALIVE_DAYS: '45'
+
+    steps:
+      - name: Re-enable all workflows
+        run: |
+          set -euo pipefail
+          gh api "repos/${REPO}/actions/workflows" --paginate \
+            --jq '.workflows[] | select(.state != "disabled_manually") | "\(.id)\t\(.state)\t\(.name)"' |
+          while IFS=$'\t' read -r id state name; do
+            gh api -X PUT "repos/${REPO}/actions/workflows/${id}/enable" --silent
+            echo "Enabled '${name}' (was: ${state})"
+          done
+
+      - name: Add keepalive commit if the default branch is idle
+        run: |
+          set -euo pipefail
+          head_sha=$(gh api "repos/${REPO}/git/ref/heads/${BRANCH}" --jq '.object.sha')
+          head_json=$(gh api "repos/${REPO}/git/commits/${head_sha}")
+          last_date=$(jq -r '.committer.date' <<<"${head_json}")
+          tree_sha=$(jq -r '.tree.sha' <<<"${head_json}")
+
+          idle_days=$(( ( $(date -u +%s) - $(date -u -d "${last_date}" +%s) ) / 86400 ))
+          echo "Last commit on ${BRANCH}: ${last_date} (${idle_days} days ago)"
+
+          if (( idle_days < KEEPALIVE_DAYS )); then
+            echo "Recent activity; no keepalive commit needed."
+            exit 0
+          fi
+
+          new_sha=$(gh api -X POST "repos/${REPO}/git/commits" \
+            -f message="chore: keep scheduled workflows alive [skip ci]" \
+            -f tree="${tree_sha}" \
+            -f "parents[]=${head_sha}" \
+            --jq '.sha')
+          gh api -X PATCH "repos/${REPO}/git/refs/heads/${BRANCH}" \
+            -f sha="${new_sha}" -F force=false --silent
+          echo "Pushed keepalive commit ${new_sha}"

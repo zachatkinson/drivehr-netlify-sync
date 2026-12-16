@@ -109,7 +109,7 @@ graph TD
 
 ### Technology Stack
 
-- **Runtime**: Node.js 20+ with ES Modules
+- **Runtime**: Node.js 24+ with ES Modules (version pinned in `.nvmrc`)
 - **Language**: TypeScript 5.9+ (strict mode)
 - **Platform**: Netlify Functions (AWS Lambda)
 - **Testing**: Vitest with Playwright integration
@@ -120,7 +120,7 @@ graph TD
 
 ### Prerequisites
 
-- Node.js 20.0.0 or higher
+- Node.js 24 or higher (see `.nvmrc`)
 - pnpm 8.0.0 or higher
 - Git 2.30.0 or higher
 
