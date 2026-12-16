@@ -1,3 +1,10 @@
+## [1.10.5](https://github.com/zachatkinson/drivehr-netlify-sync/compare/v1.10.4...v1.10.5) (2026-12-16)
+
+### Bug Fixes
+
+- **telemetry:** preserve the original error as cause on init failure
+  ([4906d93](https://github.com/zachatkinson/drivehr-netlify-sync/commit/4906d939866790d8daa768f74e3d12f06d8caff1))
+
 ## [1.10.4](https://github.com/zachatkinson/drivehr-netlify-sync/compare/v1.10.3...v1.10.4) (2026-12-16)
 
 ### Bug Fixes
