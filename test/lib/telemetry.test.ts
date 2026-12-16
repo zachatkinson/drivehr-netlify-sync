@@ -118,12 +118,22 @@ class TelemetrySimpleTestUtils extends BaseTestUtils {
 
 describe('Telemetry API Interface', () => {
   beforeEach(() => {
-    vi.spyOn(logger, 'createLogger').mockReturnValue(TelemetrySimpleTestUtils.mockLogger);
+    // telemetry.ts keeps initialization state at module level. Each test
+    // imports it dynamically, so clearing the module cache gives every test
+    // a fresh, uninitialized instance regardless of execution order.
+    vi.resetModules();
+    // A module mock (not a spy on the top-level import) so every fresh
+    // telemetry instance receives the mock logger.
+    vi.doMock('../../src/lib/logger.js', async importOriginal => ({
+      ...(await importOriginal<typeof logger>()),
+      createLogger: () => TelemetrySimpleTestUtils.mockLogger,
+    }));
     TelemetrySimpleTestUtils.resetMocks();
   });
 
   afterEach(() => {
     TelemetrySimpleTestUtils.resetMocks();
+    vi.doUnmock('../../src/lib/logger.js');
     vi.restoreAllMocks();
   });
 
@@ -446,6 +456,14 @@ describe('Telemetry API Interface', () => {
 
   describe('when testing telemetry implementation coverage', () => {
     /**
+     * Single NodeSDK constructor mock shared by every test in this block.
+     * Tests change its behaviour with mockImplementation instead of
+     * registering a second vi.doMock, which raced with this one.
+     * @since 1.10.3
+     */
+    const nodeSdkConstructor = vi.fn();
+
+    /**
      * Mock OpenTelemetry modules at the test level for implementation testing
      *
      * Sets up comprehensive mocking of OpenTelemetry SDK components including NodeSDK,
@@ -459,17 +477,16 @@ describe('Telemetry API Interface', () => {
       // Reset telemetry state between tests by clearing the module cache
       vi.resetModules();
       // Mock NodeSDK
-      vi.doMock('@opentelemetry/sdk-node', () => ({
-        // Regular function, not an arrow: the SDK is instantiated with `new`
-        // and Vitest 4 forwards that to the implementation.
-        NodeSDK: vi.fn().mockImplementation(function () {
-          return {
-            start: vi.fn().mockResolvedValue(undefined),
-            shutdown: vi.fn().mockResolvedValue(undefined),
-            detectResources: vi.fn().mockResolvedValue({}),
-          };
-        }),
-      }));
+      // Regular function, not an arrow: the SDK is instantiated with `new`
+      // and Vitest 4 forwards that to the implementation.
+      nodeSdkConstructor.mockReset().mockImplementation(function () {
+        return {
+          start: vi.fn().mockResolvedValue(undefined),
+          shutdown: vi.fn().mockResolvedValue(undefined),
+          detectResources: vi.fn().mockResolvedValue({}),
+        };
+      });
+      vi.doMock('@opentelemetry/sdk-node', () => ({ NodeSDK: nodeSdkConstructor }));
 
       // Mock auto-instrumentations
       vi.doMock('@opentelemetry/auto-instrumentations-node', () => ({
@@ -574,14 +591,10 @@ describe('Telemetry API Interface', () => {
      * @since 1.0.0
      */
     it('should handle initialization errors gracefully', async () => {
-      // Re-mock NodeSDK to throw during initialization for this specific test
-      vi.doMock('@opentelemetry/sdk-node', () => ({
-        NodeSDK: vi.fn().mockImplementation(function () {
-          throw new Error('SDK initialization failed');
-        }),
-      }));
+      nodeSdkConstructor.mockImplementation(function () {
+        throw new Error('SDK initialization failed');
+      });
 
-      // Re-import the module after changing the mock
       const telemetryModule = await import('../../src/lib/telemetry.js');
       const config = TelemetrySimpleTestUtils.createValidTelemetryConfig();
 
