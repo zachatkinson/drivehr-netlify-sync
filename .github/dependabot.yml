@@ -41,6 +41,16 @@ updates:
       semver-major-days: 14
       semver-minor-days: 7
       semver-patch-days: 3
+    ignore:
+      # @types/node must match the Node major we run (.nvmrc = 24, Netlify
+      # functions on nodejs24.x). Newer majors would type-check APIs that do
+      # not exist at runtime. Bump this together with .nvmrc.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
+      # semantic-release 26 requires Node >= 26.13 (only the release job on
+      # main would notice). Remove this when .nvmrc moves to 26.
+      - dependency-name: 'semantic-release'
+        versions: ['>=26']
     groups:
       npm-security:
         applies-to: security-updates
