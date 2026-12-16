@@ -65,7 +65,7 @@
     "@eslint/js": "^9.39.5",
     "@netlify/functions": "^6.2.0",
     "@playwright/test": "^1.66.0",
-    "@semantic-release/changelog": "^6.0.3",
+    "@semantic-release/changelog": "^7.0.0",
     "@semantic-release/git": "^10.0.1",
     "@semantic-release/github": "^11.0.6",
     "@types/node": "^24.19.5",
