@@ -38,10 +38,10 @@
     "test-wordpress-payload": "tsx scripts/test-wordpress-payload.mts",
     "coverage-report": "tsx scripts/coverage-report.mts",
     "codecov": "tsx scripts/codecov-cli.mts",
-    "netlify:watch": "netlify watch",
-    "netlify:logs": "netlify logs:function sync-jobs",
-    "netlify:status": "netlify status",
-    "netlify:open": "netlify open:site",
+    "netlify:watch": "pnpm dlx --package=netlify-cli@^27 netlify watch",
+    "netlify:logs": "pnpm dlx --package=netlify-cli@^27 netlify logs --function sync-jobs",
+    "netlify:status": "pnpm dlx --package=netlify-cli@^27 netlify status",
+    "netlify:open": "pnpm dlx --package=netlify-cli@^27 netlify open:site",
     "verify-config": "node scripts/verify-config.js",
     "monitor-deployment": "node scripts/monitor-deployment.js"
   },
@@ -81,7 +81,6 @@
     "husky": "^9.1.7",
     "jiti": "^2.7.0",
     "lint-staged": "^16.4.0",
-    "netlify-cli": "^27.29.0",
     "playwright": "^1.66.0",
     "prettier": "^3.10.3",
     "semantic-release": "^24.2.9",
@@ -108,7 +107,7 @@
       "qs@>=2.2.5 <6.16.0": ">=6.16.0",
       "toml@<4.2.0": ">=4.2.0",
       "js-yaml@>=4.0.0 <4.3.2": ">=4.3.2",
-      "@vercel/nft>glob": "^14.0.6",
+      "css-what": "^8.1.0",
       "minimatch@>=10.0.0 <11.0.8": "^11.0.8"
     },
     "auditConfig": {
@@ -116,5 +115,8 @@
         "GHSA-jmr9-qjv8-65gv"
       ]
     }
+  },
+  "engines": {
+    "node": ">=24"
   }
 }
