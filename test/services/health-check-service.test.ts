@@ -9,6 +9,7 @@
  * Test Features:
  * - Configuration validation reports variable names, never values
  * - Sync freshness grading against the 6-hour scraper schedule
+ * - Signed feed verification exactly as the WordPress plugin performs it
  * - WordPress (expects 405) and DriveHR (expects 2xx) reachability probes
  * - Critical vs non-critical aggregation
  * - Report caching and in-flight request sharing
@@ -29,6 +30,7 @@ import {
   aggregateStatus,
   checkConfiguration,
   checkDriveHrCareersPage,
+  checkFeedFreshness,
   checkSyncFreshness,
   checkWordPressEndpoint,
   DEFAULT_HEALTH_CHECK_OPTIONS,
@@ -177,6 +179,131 @@ describe('HealthCheckService', () => {
     });
   });
 
+  describe('checkFeedFreshness', () => {
+    describe('when the published feed is valid', () => {
+      it('should be healthy with the publish time, age and job count', async () => {
+        const fetch = Utils.createFetchStub();
+
+        const result = await checkFeedFreshness(Utils.createEnvironment(), { fetch, now }, options);
+
+        expect(result).toMatchObject({
+          name: 'feed_freshness',
+          status: 'healthy',
+          critical: true,
+          details: { age_hours: 1, job_count: 0 },
+        });
+      });
+
+      it('should never include the feed URL or the secret', async () => {
+        const fetch = Utils.createFetchStub();
+
+        const text = JSON.stringify(
+          await checkFeedFreshness(Utils.createEnvironment(), { fetch, now }, options)
+        );
+
+        expect(text).not.toContain('raw.githubusercontent.com');
+        expect(text).not.toContain(Utils.SECRET);
+      });
+
+      it('should fetch the repository job-data branch with cache bypass', async () => {
+        const fetch = Utils.createFetchStub();
+
+        await checkFeedFreshness(Utils.createEnvironment(), { fetch, now }, options);
+
+        expect(fetch).toHaveBeenCalledWith(
+          'https://raw.githubusercontent.com/owner/repo/job-data/jobs.json',
+          expect.objectContaining({
+            headers: expect.objectContaining({ 'Cache-Control': 'no-cache' }),
+          })
+        );
+        expect(fetch).toHaveBeenCalledWith(
+          'https://raw.githubusercontent.com/owner/repo/job-data/jobs.json.sig',
+          expect.anything()
+        );
+      });
+    });
+
+    describe('when the feed is old', () => {
+      it.each([
+        [9, 'degraded'],
+        [15, 'unhealthy'],
+      ] as const)('should grade a %ih-old feed as %s', async (hoursAgo, expected) => {
+        const fetch = Utils.createFetchStub({ feed: { feed: Utils.feed(hoursAgo) } });
+
+        const result = await checkFeedFreshness(Utils.createEnvironment(), { fetch, now }, options);
+
+        expect(result.status).toBe(expected);
+        expect(result.error).toBe(`Feed was last published ${hoursAgo}h ago`);
+      });
+    });
+
+    describe('when WordPress would reject the feed', () => {
+      it('should be unhealthy when it is signed with a different secret', async () => {
+        const fetch = Utils.createFetchStub({
+          feed: { feed: Utils.feed(1, `${Utils.SECRET}-rotated`) },
+        });
+
+        const result = await checkFeedFreshness(Utils.createEnvironment(), { fetch, now }, options);
+
+        expect(result).toMatchObject({
+          status: 'unhealthy',
+          error: 'Feed would be rejected by WordPress: Signature does not match',
+        });
+      });
+    });
+
+    describe('when the feed cannot be checked', () => {
+      it.each([
+        ['it is not published yet', { feed: 404 }, {}, 'Feed not available (HTTP 404)'],
+        [
+          'the host is unreachable',
+          { feed: 'network-error' as const },
+          {},
+          'Cannot verify feed: unreachable or timed out',
+        ],
+        [
+          'the secret is missing',
+          {},
+          { webhookSecret: undefined },
+          'Cannot verify feed: not configured',
+        ],
+        [
+          'the repository is missing',
+          {},
+          { githubRepository: undefined },
+          'Cannot verify feed: not configured',
+        ],
+      ])('should be degraded when %s', async (_label, upstream, envOverrides, error) => {
+        const fetch = Utils.createFetchStub(upstream);
+
+        const result = await checkFeedFreshness(
+          Utils.createEnvironment(envOverrides),
+          { fetch, now },
+          options
+        );
+
+        expect(result).toMatchObject({ status: 'degraded', error });
+      });
+
+      it('should use FEED_URL when it is configured', async () => {
+        const fetch = Utils.createFetchStub();
+
+        await checkFeedFreshness(
+          Utils.createEnvironment({
+            feedUrl: 'https://raw.githubusercontent.com/other/mirror/main/jobs.json',
+          }),
+          { fetch, now },
+          options
+        );
+
+        expect(fetch).toHaveBeenCalledWith(
+          'https://raw.githubusercontent.com/other/mirror/main/jobs.json',
+          expect.anything()
+        );
+      });
+    });
+  });
+
   describe('reachability probes', () => {
     describe('when WordPress answers the probe', () => {
       it.each([
@@ -257,7 +384,7 @@ describe('HealthCheckService', () => {
         const second = await service.getReport();
 
         expect(second).toBe(first);
-        expect(fetch).toHaveBeenCalledTimes(3);
+        expect(fetch).toHaveBeenCalledTimes(5);
       });
     });
 
@@ -269,7 +396,7 @@ describe('HealthCheckService', () => {
         const [a, b] = await Promise.all([service.getReport(), service.getReport()]);
 
         expect(a).toBe(b);
-        expect(fetch).toHaveBeenCalledTimes(3);
+        expect(fetch).toHaveBeenCalledTimes(5);
       });
     });
 
@@ -286,26 +413,27 @@ describe('HealthCheckService', () => {
         clock += options.cacheTtlMs + 1;
         await service.getReport();
 
-        expect(fetch).toHaveBeenCalledTimes(6);
+        expect(fetch).toHaveBeenCalledTimes(10);
       });
     });
 
     describe('when everything is working', () => {
-      it('should summarise four healthy checks', async () => {
+      it('should summarise five healthy checks', async () => {
         const service = new HealthCheckService(Utils.createDependencies(Utils.createFetchStub()));
 
         const report = await service.getReport();
 
         expect(report.status).toBe('healthy');
         expect(report.summary).toEqual({
-          total_services: 4,
-          healthy_services: 4,
+          total_services: 5,
+          healthy_services: 5,
           degraded_services: 0,
           unhealthy_services: 0,
         });
         expect(report.services.map(s => s.name)).toEqual([
           'configuration',
           'sync_freshness',
+          'feed_freshness',
           'wordpress_endpoint',
           'drivehr_careers_page',
         ]);

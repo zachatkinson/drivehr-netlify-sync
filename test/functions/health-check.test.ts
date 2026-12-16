@@ -122,7 +122,7 @@ describe('Health Check Function', () => {
 
       expect(response.status).toBe(200);
       expect(body.status).toBe('healthy');
-      expect(body.services).toHaveLength(4);
+      expect(body.services).toHaveLength(5);
     });
 
     it('should send security headers and forbid caching', async () => {
@@ -223,7 +223,7 @@ describe('Health Check Function', () => {
       await HealthHandlerTestUtils.call(handler);
       await HealthHandlerTestUtils.call(handler, 'HEAD');
 
-      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(fetch).toHaveBeenCalledTimes(5);
     });
   });
 });

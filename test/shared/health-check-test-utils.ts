@@ -21,6 +21,7 @@
 import { vi, type Mock } from 'vitest';
 import { BaseTestUtils } from './base-test-utils.js';
 import type { FetchLike, HealthCheckEnvironment } from '../../src/services/health-check-service.js';
+import { buildJobSyncPayload, signFeed, type SignedFeed } from '../../src/services/job-feed.js';
 
 /**
  * How the fetch stub answers one upstream: an HTTP status, a GitHub runs
@@ -28,7 +29,8 @@ import type { FetchLike, HealthCheckEnvironment } from '../../src/services/healt
  *
  * @since 1.10.3
  */
-export type UpstreamBehaviour = number | { runs: GitHubRunFixture[] } | 'network-error';
+export type UpstreamBehaviour =
+  number | { runs: GitHubRunFixture[] } | { feed: SignedFeed } | 'network-error';
 
 /**
  * Minimal GitHub workflow run as returned by the Actions API.
@@ -113,10 +115,29 @@ export class HealthCheckTestUtils extends BaseTestUtils {
   }
 
   /**
-   * Create a fetch stub that routes by URL to GitHub, WordPress or DriveHR.
+   * Create a feed signed with {@link SECRET}, published `hoursAgo` before
+   * {@link HEALTH_TEST_NOW}.
+   *
+   * @param hoursAgo - Age of the feed
+   * @param secret - Signing secret (pass a different one to simulate a mismatch)
+   * @returns Signed feed with no jobs
+   * @example
+   * ```typescript
+   * HealthCheckTestUtils.createFetchStub({ feed: { feed: HealthCheckTestUtils.feed(20) } });
+   * ```
+   * @since 1.10.5
+   */
+  static feed(hoursAgo = 1, secret: string = this.SECRET): SignedFeed {
+    const publishedAt = new Date(HEALTH_TEST_NOW - hoursAgo * 3_600_000);
+    return signFeed(buildJobSyncPayload([], 'github-actions', publishedAt), secret);
+  }
+
+  /**
+   * Create a fetch stub that routes by URL to GitHub, the feed, WordPress or
+   * DriveHR.
    *
    * Unspecified upstreams default to a healthy answer: a fresh successful
-   * run, 405 from WordPress and 200 from DriveHR.
+   * run, a fresh validly signed feed, 405 from WordPress and 200 from DriveHR.
    *
    * @param behaviour - Per-upstream answers
    * @returns Vitest mock usable as {@link FetchLike}
@@ -129,6 +150,7 @@ export class HealthCheckTestUtils extends BaseTestUtils {
   static createFetchStub(
     behaviour: {
       github?: UpstreamBehaviour;
+      feed?: UpstreamBehaviour;
       wordpress?: UpstreamBehaviour;
       drivehr?: UpstreamBehaviour;
     } = {}
@@ -136,6 +158,9 @@ export class HealthCheckTestUtils extends BaseTestUtils {
     const pick = (url: string): UpstreamBehaviour => {
       if (url.startsWith('https://api.github.com/')) {
         return behaviour.github ?? { runs: [this.run(1)] };
+      }
+      if (url.startsWith('https://raw.githubusercontent.com/')) {
+        return behaviour.feed ?? { feed: this.feed() };
       }
       if (url.startsWith(this.WP_URL)) return behaviour.wordpress ?? 405;
       if (url.startsWith('https://drivehris.app/')) return behaviour.drivehr ?? 200;
@@ -146,6 +171,10 @@ export class HealthCheckTestUtils extends BaseTestUtils {
       const answer = pick(input);
       if (answer === 'network-error') throw new TypeError('fetch failed');
       if (typeof answer === 'number') return new Response('body', { status: answer });
+      if ('feed' in answer) {
+        const text = input.endsWith('.sig') ? answer.feed.signature : answer.feed.body;
+        return new Response(text, { status: 200 });
+      }
       return new Response(JSON.stringify({ workflow_runs: answer.runs }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
