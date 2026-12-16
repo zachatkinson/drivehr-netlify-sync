@@ -113,6 +113,21 @@ describe('Health Check Function', () => {
     vi.unstubAllGlobals();
   });
 
+  describe('when the function module is loaded', () => {
+    it('should not load the HTML sanitizer, whose ESM-only parser breaks the Netlify runtime', async () => {
+      vi.resetModules();
+      vi.doMock('../../src/lib/html-sanitizer.js', () => {
+        throw new Error('health check must not import the HTML sanitizer');
+      });
+
+      try {
+        await expect(import('../../src/functions/health-check.mts')).resolves.toBeDefined();
+      } finally {
+        vi.doUnmock('../../src/lib/html-sanitizer.js');
+      }
+    });
+  });
+
   describe('when the sync is working', () => {
     it('should return 200 with a healthy JSON report', async () => {
       const { handler } = await HealthHandlerTestUtils.loadHandler();
