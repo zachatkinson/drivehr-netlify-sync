@@ -640,14 +640,17 @@ export class HttpClient implements IHttpClient {
     const headers = this.extractHeaders(response);
     const success = response.ok;
 
+    // A response body can only be consumed once, so read it a single time
+    // and fall back to the raw text when it is not JSON (HTML pages, plain
+    // text errors). Reading it again in the fallback threw "body used
+    // already", which surfaced as a misleading network error.
+    const text = await response.text();
     let data: T;
 
     try {
-      const text = await response.text();
-      data = text ? JSON.parse(text) : ({} as T);
+      data = text ? (JSON.parse(text) as T) : ({} as T);
     } catch {
-      // If JSON parsing fails, treat as text
-      data = (await response.text()) as unknown as T;
+      data = text as unknown as T;
     }
 
     const httpResponse: HttpResponse<T> = {

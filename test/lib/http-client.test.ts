@@ -301,6 +301,44 @@ describe('HttpClient', () => {
     });
   });
 
+  describe('when the response body is not JSON', () => {
+    let client: HttpClient;
+
+    beforeEach(() => {
+      client = new HttpClient(HttpTestUtils.TEST_CONFIG_NO_RETRIES);
+    });
+
+    // A real node-fetch Response (not a mock whose text() can be called
+    // repeatedly) so a second read of the body fails exactly as in production.
+    it('should return the raw text when given an HTML page with a 200 status', async () => {
+      const { Response: RealResponse } =
+        await vi.importActual<typeof import('node-fetch')>('node-fetch');
+      const html = '<!DOCTYPE html><html><body>Careers</body></html>';
+      HttpTestUtils.getMockFetch().mockResolvedValue(
+        new RealResponse(html, { status: 200, headers: { 'content-type': 'text/html' } })
+      );
+
+      const response = await client.get<string>('/careers');
+
+      expect(response.success).toBe(true);
+      expect(response.status).toBe(200);
+      expect(response.data).toBe(html);
+    });
+
+    it('should throw HttpClientError carrying the status when given a non-JSON error body', async () => {
+      const { Response: RealResponse } =
+        await vi.importActual<typeof import('node-fetch')>('node-fetch');
+      HttpTestUtils.getMockFetch().mockResolvedValue(
+        new RealResponse('Method Not Allowed', { status: 405, statusText: 'Method Not Allowed' })
+      );
+
+      const error = await client.get('/webhook').catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(HttpClientError);
+      expect((error as HttpClientError).status).toBe(405);
+    });
+  });
+
   describe('URL Building', () => {
     HttpTestUtils.getUrlBuildingTestCases().forEach(testCase => {
       it(`should handle ${testCase.name}`, async () => {
