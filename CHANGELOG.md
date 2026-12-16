@@ -1,3 +1,10 @@
+## [1.10.3](https://github.com/zachatkinson/drivehr-netlify-sync/compare/v1.10.2...v1.10.3) (2026-12-16)
+
+### Bug Fixes
+
+- **ci:** restore scheduled workflows and clear dependency audit failures
+  ([c52a269](https://github.com/zachatkinson/drivehr-netlify-sync/commit/c52a269355f291afd3d1040444f26dc00d79dba2))
+
 ## [1.10.2](https://github.com/zachatkinson/drivehr-netlify-sync/compare/v1.10.1...v1.10.2) (2026-09-27)
 
 ### Bug Fixes
