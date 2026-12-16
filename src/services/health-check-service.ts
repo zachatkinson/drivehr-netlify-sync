@@ -28,7 +28,8 @@
  * @see {@link ../functions/health-check.mts} for the HTTP handler
  */
 
-import { FEED_FILE_NAME, SIGNATURE_SUFFIX, verifySignedFeed } from './job-feed.js';
+// Signature-only module: must not pull in the HTML sanitizer (see its header).
+import { FEED_FILE_NAME, SIGNATURE_SUFFIX, verifySignedFeed } from './job-feed-signature.js';
 
 /**
  * Status of a single check or of the whole system.
