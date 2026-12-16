@@ -87,7 +87,7 @@
     "tsx": "^4.23.16",
     "typedoc": "^0.28.20",
     "typedoc-plugin-markdown": "^4.14.1",
-    "typescript": "^5.9.3",
+    "typescript": "^6.0.3",
     "vite": "^8.4.4",
     "vitest": "^4.1.12",
     "zod": "^4.6.7"
