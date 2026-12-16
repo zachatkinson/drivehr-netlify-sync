@@ -1,3 +1,10 @@
+## [1.10.4](https://github.com/zachatkinson/drivehr-netlify-sync/compare/v1.10.3...v1.10.4) (2026-12-16)
+
+### Bug Fixes
+
+- **health:** report real sync health instead of a permanent 503
+  ([b147907](https://github.com/zachatkinson/drivehr-netlify-sync/commit/b1479079236000cf2bf29ba493568d5d2909bb8a))
+
 ## [1.10.3](https://github.com/zachatkinson/drivehr-netlify-sync/compare/v1.10.2...v1.10.3) (2026-12-16)
 
 ### Bug Fixes
